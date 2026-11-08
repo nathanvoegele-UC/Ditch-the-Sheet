@@ -1,7 +1,7 @@
 <Window x:Class="TestingCsharpGUI.JobEditorWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Add job application" Height="650" Width="480"
+        Title="Add job application" Height="720" Width="480"
         MinHeight="600" MinWidth="420" ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner" Background="#F4F6F8">
     <Window.Resources>
@@ -27,6 +27,17 @@
         </StackPanel>
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
             <StackPanel>
+                <TextBlock Text="Job posting URL" FontWeight="SemiBold" Margin="0,0,0,5"/>
+                <TextBox x:Name="JobUrlInput" Margin="0,0,0,7"/>
+                <Button x:Name="FetchDetailsButton" Content="Fetch details from posting"
+                        HorizontalAlignment="Left" Padding="12,7" Margin="0,0,0,5"
+                        Click="FetchDetails_Click"/>
+                <TextBlock x:Name="FetchStatusText" Foreground="#788594" TextWrapping="Wrap"
+                           Margin="0,0,0,13"/>
+                <TextBlock Text="About the job" FontWeight="SemiBold" Margin="0,0,0,5"/>
+                <TextBox x:Name="JobDescriptionInput" Margin="0,0,0,13" MinHeight="90"
+                         MaxHeight="180" AcceptsReturn="True" TextWrapping="Wrap"
+                         VerticalScrollBarVisibility="Auto"/>
                 <TextBlock Text="Company *" FontWeight="SemiBold" Margin="0,0,0,5"/>
                 <TextBox x:Name="CompanyInput" Margin="0,0,0,13"/>
                 <TextBlock Text="Role *" FontWeight="SemiBold" Margin="0,0,0,5"/>

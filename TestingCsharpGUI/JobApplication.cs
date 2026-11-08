@@ -5,6 +5,8 @@ public sealed class JobApplication
     public long Id { get; init; }
     public string Company { get; init; } = string.Empty;
     public string Role { get; init; } = string.Empty;
+    public string JobUrl { get; init; } = string.Empty;
+    public string JobDescription { get; init; } = string.Empty;
     public string Location { get; init; } = string.Empty;
     public string WorkMode { get; init; } = string.Empty;
     public decimal? PayAmount { get; init; }

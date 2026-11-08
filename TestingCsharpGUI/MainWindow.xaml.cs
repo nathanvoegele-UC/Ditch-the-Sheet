@@ -41,6 +41,7 @@ public partial class MainWindow : Window
         InterviewsContent.DetailsRequested += OpenInterviewDetails;
         SavedJobsContent.StatusChanged += (comboBox, args) => Status_SelectionChanged(comboBox, args);
         NetworkTrackingContent.ContactSaveRequested += SaveNetworkContact;
+        HandshakeContent.ApplicationSaveRequested += SaveJobApplication;
 
         _isLoading = true;
         LocationFilter.ItemsSource = new[] { "All locations" };
@@ -74,6 +75,11 @@ public partial class MainWindow : Window
             return;
         }
 
+        SaveJobApplication(job);
+    }
+
+    private void SaveJobApplication(JobApplication job)
+    {
         try
         {
             using var connection = new SqliteConnection($"Data Source={_databasePath}");
@@ -82,12 +88,14 @@ public partial class MainWindow : Window
             using var command = connection.CreateCommand();
             command.CommandText = """
                 INSERT INTO Submissions
-                    (Company, Role, SelectedDate, Location, WorkMode, Salary, PayAmount, PayType, Status, InterviewDate)
+                    (Company, Role, JobUrl, JobDescription, SelectedDate, Location, WorkMode, Salary, PayAmount, PayType, Status, InterviewDate)
                 VALUES
-                    ($company, $role, $selectedDate, $location, $workMode, NULL, $payAmount, $payType, $status, $interviewDate);
+                    ($company, $role, $jobUrl, $jobDescription, $selectedDate, $location, $workMode, NULL, $payAmount, $payType, $status, $interviewDate);
                 """;
             command.Parameters.AddWithValue("$company", job.Company);
             command.Parameters.AddWithValue("$role", job.Role);
+            command.Parameters.AddWithValue("$jobUrl", job.JobUrl);
+            command.Parameters.AddWithValue("$jobDescription", job.JobDescription);
             command.Parameters.AddWithValue("$selectedDate", ToDatabaseDate(job.DateApplied));
             command.Parameters.AddWithValue("$location", job.Location);
             command.Parameters.AddWithValue("$workMode", job.WorkMode);
@@ -118,18 +126,20 @@ public partial class MainWindow : Window
             return;
         }
 
-        _activeView = view is "Interviews" or "Saved" or "Network" or "Data" ? view : "All";
+        _activeView = view is "Interviews" or "Saved" or "Network" or "Data" or "Handshake" ? view : "All";
         bool showInterviews = _activeView == "Interviews";
         bool showSavedJobs = _activeView == "Saved";
         bool showNetwork = _activeView == "Network";
         bool showAnalytics = _activeView == "Data";
-        AllJobsContent.Visibility = !showInterviews && !showSavedJobs && !showNetwork && !showAnalytics
+        bool showHandshake = _activeView == "Handshake";
+        AllJobsContent.Visibility = !showInterviews && !showSavedJobs && !showNetwork && !showAnalytics && !showHandshake
             ? Visibility.Visible
             : Visibility.Collapsed;
         SavedJobsContent.Visibility = showSavedJobs ? Visibility.Visible : Visibility.Collapsed;
         InterviewsContent.Visibility = showInterviews ? Visibility.Visible : Visibility.Collapsed;
         NetworkTrackingContent.Visibility = showNetwork ? Visibility.Visible : Visibility.Collapsed;
         AnalyticsContent.Visibility = showAnalytics ? Visibility.Visible : Visibility.Collapsed;
+        HandshakeContent.Visibility = showHandshake ? Visibility.Visible : Visibility.Collapsed;
         if (!string.Equals(_activeView, "All", StringComparison.Ordinal))
         {
             HideJobDetails();
@@ -140,6 +150,7 @@ public partial class MainWindow : Window
             "Saved" => "Saved for later",
             "Network" => "Network Tracking",
             "Data" => "Job Analytics",
+            "Handshake" => "Handshake",
             _ => "All jobs"
         };
         AllJobsNavButton.Background = _activeView == "All" ? new System.Windows.Media.SolidColorBrush(
@@ -171,6 +182,12 @@ public partial class MainWindow : Window
         DataNavButton.Foreground = showAnalytics
             ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(40, 120, 208))
             : new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(52, 66, 85));
+        HandshakeNavButton.Background = showHandshake
+            ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(234, 243, 252))
+            : System.Windows.Media.Brushes.Transparent;
+        HandshakeNavButton.Foreground = showHandshake
+            ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(40, 120, 208))
+            : new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(52, 66, 85));
         ExportButton.Visibility = showInterviews || showSavedJobs || showNetwork || showAnalytics
             ? Visibility.Collapsed
             : Visibility.Visible;
@@ -182,7 +199,11 @@ public partial class MainWindow : Window
         }
         else if (!showSavedJobs)
         {
-            if (!showNetwork)
+            if (showHandshake)
+            {
+                _ = HandshakeContent.OpenAsync();
+            }
+            else if (!showNetwork)
             {
                 ApplyFilters();
             }
@@ -620,7 +641,7 @@ public partial class MainWindow : Window
 
             using var command = connection.CreateCommand();
             command.CommandText = """
-                SELECT s.Id, s.Company, s.Role, s.Location, s.WorkMode, s.Salary, s.SelectedDate,
+                SELECT s.Id, s.Company, s.Role, s.JobUrl, s.JobDescription, s.Location, s.WorkMode, s.Salary, s.SelectedDate,
                        s.Status, s.InterviewDate, s.InterviewTime, s.PayAmount, s.PayType,
                        s.NetworkContactId, COALESCE(n.Name, '')
                 FROM Submissions s
@@ -636,18 +657,20 @@ public partial class MainWindow : Window
                     Id = reader.GetInt64(0),
                     Company = reader.GetString(1),
                     Role = reader.GetString(2),
-                    Location = reader.GetString(3),
-                    WorkMode = reader.GetString(4),
-                    PayAmount = reader.IsDBNull(10)
-                        ? reader.IsDBNull(5) ? null : reader.GetDecimal(5)
-                        : reader.GetDecimal(10),
-                    PayType = reader.GetString(11),
-                    DateApplied = ReadDatabaseDate(reader, 6),
-                    Status = reader.GetString(7),
-                    InterviewDate = ReadDatabaseDate(reader, 8),
-                    InterviewTime = ReadDatabaseTime(reader, 9),
-                    NetworkContactId = reader.IsDBNull(12) ? null : reader.GetInt64(12),
-                    NetworkContactName = reader.GetString(13)
+                    JobUrl = reader.GetString(3),
+                    JobDescription = reader.GetString(4),
+                    Location = reader.GetString(5),
+                    WorkMode = reader.GetString(6),
+                    PayAmount = reader.IsDBNull(12)
+                        ? reader.IsDBNull(7) ? null : reader.GetDecimal(7)
+                        : reader.GetDecimal(12),
+                    PayType = reader.GetString(13),
+                    DateApplied = ReadDatabaseDate(reader, 8),
+                    Status = reader.GetString(9),
+                    InterviewDate = ReadDatabaseDate(reader, 10),
+                    InterviewTime = ReadDatabaseTime(reader, 11),
+                    NetworkContactId = reader.IsDBNull(14) ? null : reader.GetInt64(14),
+                    NetworkContactName = reader.GetString(15)
                 });
             }
 
@@ -865,6 +888,8 @@ public partial class MainWindow : Window
                     Id INTEGER PRIMARY KEY AUTOINCREMENT,
                     Company TEXT NOT NULL,
                     Role TEXT NOT NULL,
+                    JobUrl TEXT NOT NULL DEFAULT '',
+                    JobDescription TEXT NOT NULL DEFAULT '',
                     SelectedDate TEXT,
                     Location TEXT NOT NULL,
                     WorkMode TEXT NOT NULL DEFAULT '',
@@ -925,6 +950,8 @@ public partial class MainWindow : Window
         var migrations = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["WorkMode"] = "ALTER TABLE Submissions ADD COLUMN WorkMode TEXT NOT NULL DEFAULT '';",
+            ["JobUrl"] = "ALTER TABLE Submissions ADD COLUMN JobUrl TEXT NOT NULL DEFAULT '';",
+            ["JobDescription"] = "ALTER TABLE Submissions ADD COLUMN JobDescription TEXT NOT NULL DEFAULT '';",
             ["Salary"] = "ALTER TABLE Submissions ADD COLUMN Salary INTEGER;",
             ["PayAmount"] = "ALTER TABLE Submissions ADD COLUMN PayAmount REAL;",
             ["PayType"] = "ALTER TABLE Submissions ADD COLUMN PayType TEXT NOT NULL DEFAULT 'Yearly';",
