@@ -12,6 +12,10 @@ public partial class HandshakeView : UserControl
 {
     private const string HandshakeLoginUrl = "https://uc.joinhandshake.com/login";
     private const int MaximumVisibleTextLength = 40000;
+    private static readonly JsonSerializerOptions PageSnapshotJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
     private bool _initialized;
     private Task? _initializationTask;
 
@@ -189,26 +193,158 @@ public partial class HandshakeView : UserControl
                         element instanceof HTMLElement &&
                         element.getClientRects().length > 0 &&
                         getComputedStyle(element).visibility !== "hidden";
-                    const candidates = Array.from(document.querySelectorAll(
-                        'main, [role="main"], article, [data-testid*="job"], [class*="job-description"], [class*="JobDescription"]'
-                    )).filter(visible);
-                    const score = text => {
-                        const words = [
-                            "about the job", "job description", "responsibilities",
-                            "qualifications", "compensation", "salary", "hourly",
-                            "employer", "company", "location", "internship"
-                        ];
-                        return words.reduce((total, word) =>
-                            total + (text.toLowerCase().includes(word) ? 1 : 0), 0);
+                    const firstVisibleText = (selectors, root = document) => {
+                        for (const selector of selectors) {
+                            const element = Array.from(root.querySelectorAll(selector)).find(visible);
+                            const text = element?.innerText?.trim() || "";
+                            if (text && text.length < 300) return text;
+                        }
+                        return "";
                     };
-                    const bestCandidate = candidates
-                        .map(element => ({ text: element.innerText || "", element }))
-                        .filter(item => item.text.trim().length > 80)
-                        .sort((left, right) => score(right.text) - score(left.text))[0];
-                    const mainText = bestCandidate?.text || document.body?.innerText || "";
+                    const main = document.querySelector("main, [role='main']") || document.body;
+                    const mainText = (main.innerText || "").trim();
+                    const headingElement = Array.from(
+                        main.querySelectorAll("h1, [role='heading']")
+                    ).find(visible) || Array.from(document.querySelectorAll("h1, [role='heading']"))
+                        .find(visible);
+                    const heading = headingElement?.innerText?.trim() || "";
+                    const clipAfterJobSection = text => {
+                        const lines = text.split(/\r?\n/);
+                        const endIndex = lines.findIndex(line =>
+                            /^\s*(about the company|about us|company overview|company information|benefits|job activity|application process|equal opportunity employer|similar jobs|recommended jobs|related jobs|people also viewed|more jobs like this|meet the team)\b/i
+                                .test(line));
+                        return (endIndex >= 0 ? lines.slice(0, endIndex) : lines)
+                            .join("\n")
+                            .trim();
+                    };
+                    const descriptionFromSectionHeading = text => {
+                        const lines = text.split(/\r?\n/);
+                        const startIndex = lines.findIndex(line =>
+                            /^\s*(about the job|job description|job overview)\s*$/i.test(line));
+                        if (startIndex < 0) return "";
+                        const sectionText = clipAfterJobSection(lines.slice(startIndex + 1).join("\n"));
+                        const sectionEndIndex = lines.slice(startIndex + 1).findIndex(line =>
+                            /^\s*(about the company|about us|company overview|company information|benefits|job activity|application process|equal opportunity employer|similar jobs|recommended jobs|related jobs|people also viewed|more jobs like this|meet the team)\b/i
+                                .test(line));
+                        return sectionEndIndex >= 0
+                            ? sectionText.slice(0, {{MaximumVisibleTextLength}})
+                            : "";
+                    };
+                    const firstVisibleSectionText = selectors => {
+                        for (const selector of selectors) {
+                            const element = Array.from(document.querySelectorAll(selector))
+                                .find(candidate => visible(candidate) && (candidate.innerText || "").trim().length > 40);
+                            if (element) {
+                                const boundedText = clipAfterJobSection(element.innerText.trim());
+                                if (boundedText.length > 40) return boundedText;
+                            }
+                        }
+                        return "";
+                    };
+                    const descriptionHeading = Array.from(
+                        main.querySelectorAll("h1, h2, h3, h4, [role='heading']")
+                    ).find(element => visible(element) &&
+                        /^\s*(about the job|job description|job overview)\s*$/i.test(
+                            (element.innerText || "").trim()
+                        ));
+                    const headingLevel = element => {
+                        const ariaLevel = Number(element.getAttribute("aria-level"));
+                        if (Number.isInteger(ariaLevel) && ariaLevel > 0) return ariaLevel;
+                        const match = element.tagName.match(/^H([1-6])$/i);
+                        return match ? Number(match[1]) : 6;
+                    };
+                    const descriptionFromDomSection = () => {
+                        if (!descriptionHeading) return "";
+                        const level = headingLevel(descriptionHeading);
+                        const nextSectionHeading = Array.from(
+                            main.querySelectorAll("h1, h2, h3, h4, h5, h6, [role='heading']")
+                        ).find(element => visible(element)
+                            && element !== descriptionHeading
+                            && headingLevel(element) <= level
+                            && Boolean(descriptionHeading.compareDocumentPosition(element)
+                                & Node.DOCUMENT_POSITION_FOLLOWING));
+                        if (!nextSectionHeading) return "";
+
+                        const range = document.createRange();
+                        range.setStartAfter(descriptionHeading);
+                        range.setEndBefore(nextSectionHeading);
+                        const wrapper = document.createElement("div");
+                        wrapper.appendChild(range.cloneContents());
+                        return clipAfterJobSection(wrapper.innerText || "")
+                            .slice(0, {{MaximumVisibleTextLength}});
+                    };
+                    const host = location.hostname.toLowerCase();
+                    const isLinkedIn = host === "linkedin.com" || host.endsWith(".linkedin.com");
+                    let descriptionText = descriptionFromDomSection();
+                    if (!descriptionText) {
+                        descriptionText = isLinkedIn
+                            ? firstVisibleSectionText([
+                            ".show-more-less-html__markup",
+                            ".jobs-description__content",
+                            ".jobs-description-content__text",
+                            ".jobs-box__html-content",
+                            "[data-testid='job-description']",
+                            "[data-testid*='description']",
+                            "[class*='job-description']",
+                            "[class*='JobDescription']"
+                            ])
+                            : firstVisibleSectionText([
+                            "[data-testid='job-description']",
+                            "[data-testid*='description']",
+                            "[class*='job-description']",
+                            "[class*='JobDescription']"
+                            ]);
+                    }
+                    if (!descriptionText && descriptionHeading) {
+                        const boundedText = descriptionFromSectionHeading(mainText);
+                        if (boundedText.length > 40) descriptionText = boundedText;
+                    }
+                    let headerContext = "";
+                    let headerContainer = headingElement;
+                    let headerRoot = main;
+                    while (headerContainer && headerContainer !== main) {
+                        const text = headerContainer.innerText?.trim() || "";
+                        if (text.includes(heading) && text.length > heading.length && text.length < 1400) {
+                            headerContext = text;
+                            headerRoot = headerContainer;
+                            if (text.split(/\r?\n/).filter(line => line.trim()).length >= 2) break;
+                        }
+                        headerContainer = headerContainer.parentElement;
+                    }
+                    if (!headerContext && heading) {
+                        const headingIndex = mainText.indexOf(heading);
+                        if (headingIndex >= 0) {
+                            headerContext = mainText.slice(headingIndex, headingIndex + 1400);
+                        }
+                    }
+                    const documentTitle = document.title?.trim() || "";
+                    const openGraphTitle =
+                        document.querySelector('meta[property="og:title"]')?.content?.trim() || "";
+                    const title = /^(linkedin|handshake)( jobs)?$/i.test(documentTitle)
+                        ? openGraphTitle || documentTitle
+                        : documentTitle || openGraphTitle;
                     return {
-                        title: document.title || "",
-                        heading: document.querySelector("h1")?.innerText || "",
+                        title,
+                        heading,
+                        headerContext,
+                        company: firstVisibleText([
+                            '.topcard__org-name-link',
+                            '.top-card-layout__card a[href*="/company/"]',
+                            '[data-tracking-control-name*="org-name"]',
+                            '[data-testid="employer-name"]',
+                            '[data-testid="company-name"]',
+                            'a[href*="/employers/"]',
+                            'a[href*="/company/"]',
+                            '[class*="company-name"]',
+                            '[class*="employer-name"]'
+                        ], headerRoot),
+                        location: firstVisibleText([
+                            '.topcard__flavor--bullet',
+                            '[data-testid="job-location"]',
+                            '[data-testid="location"]',
+                            '.top-card-layout__second-subline',
+                            '[class*="job-location"]'
+                        ], headerRoot),
                         url: location.href,
                         applicationUrl: Array.from(document.querySelectorAll("a[href]"))
                             .filter(anchor => anchor instanceof HTMLElement &&
@@ -225,15 +361,23 @@ public partial class HandshakeView : UserControl
                                     return false;
                                 }
                             }) || "",
-                        text: mainText.slice(0, {{MaximumVisibleTextLength}})
+                        text: descriptionText.slice(0, {{MaximumVisibleTextLength}})
                     };
                 })()
                 """;
             string result = await Browser.CoreWebView2.ExecuteScriptAsync(script);
-            HandshakePageSnapshot? page = JsonSerializer.Deserialize<HandshakePageSnapshot>(result);
-            if (page is null || string.IsNullOrWhiteSpace(page.Text))
+            HandshakePageSnapshot? page =
+                JsonSerializer.Deserialize<HandshakePageSnapshot>(result, PageSnapshotJsonOptions);
+            if (page is null
+                || (string.IsNullOrWhiteSpace(page.Text)
+                    && string.IsNullOrWhiteSpace(page.Heading)
+                    && string.IsNullOrWhiteSpace(page.Title)))
             {
-                StatusText.Text = "No visible page text was found. Open the job details and try again.";
+                string pageTitle = page?.Title ?? "Unknown page";
+                int textLength = page?.Text?.Length ?? 0;
+                StatusText.Text =
+                    $"The browser returned no posting details (page: {pageTitle}; description characters: {textLength}). " +
+                    "Wait for the job details to load, then try again.";
                 return;
             }
 
@@ -246,22 +390,29 @@ public partial class HandshakeView : UserControl
                 ? JobPostingImporter.ParseLinkedInVisiblePage(
                     page.Title ?? string.Empty,
                     page.Heading ?? string.Empty,
-                    page.Text,
+                    page.Text ?? string.Empty,
                     currentPageUri)
                 : JobPostingImporter.ParseHandshakeVisiblePage(
                     page.Title ?? string.Empty,
                     page.Heading ?? string.Empty,
-                    page.Text,
+                    page.Text ?? string.Empty,
                     currentPageUri);
             details = details with { ApplicationUrl = page.ApplicationUrl ?? string.Empty };
-            bool looksLikeJob = isLinkedIn
-                ? JobPostingImporter.LooksLikeLinkedInJobPosting(page.Heading ?? string.Empty, page.Text, details)
-                : JobPostingImporter.LooksLikeHandshakeJobPosting(page.Heading ?? string.Empty, page.Text, details);
-            if (!looksLikeJob)
+            if (!string.IsNullOrWhiteSpace(page.Company))
             {
-                StatusText.Text =
-                    "This page doesn't look like a job posting. Open a specific LinkedIn or Handshake job and try again.";
-                return;
+                details = details with { Company = page.Company.Trim() };
+            }
+
+            if (!string.IsNullOrWhiteSpace(page.Location))
+            {
+                details = details with { Location = page.Location.Trim() };
+            }
+            if (!string.IsNullOrWhiteSpace(page.HeaderContext))
+            {
+                details = JobPostingImporter.FillPostingHeaderDetails(
+                    details,
+                    page.Heading ?? string.Empty,
+                    page.HeaderContext);
             }
 
             var editor = new JobEditorWindow { Owner = Window.GetWindow(this) };
@@ -335,6 +486,9 @@ public partial class HandshakeView : UserControl
     private sealed record HandshakePageSnapshot(
         string? Title,
         string? Heading,
+        string? HeaderContext,
+        string? Company,
+        string? Location,
         string? Url,
         string? ApplicationUrl,
         string? Text);

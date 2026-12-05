@@ -557,21 +557,37 @@ internal static partial class JobPostingImporter
         decimal? payAmount = null;
         string payType = "Yearly";
         string salaryText = string.Empty;
-        foreach (string line in description.Split(["\r\n", "\n", "\r"], StringSplitOptions.RemoveEmptyEntries))
+        string[] lines = description.Split(["\r\n", "\n", "\r"], StringSplitOptions.RemoveEmptyEntries);
+        for (int lineIndex = 0; lineIndex < lines.Length; lineIndex++)
         {
+            string line = lines[lineIndex];
+            bool salaryContext = Regex.IsMatch(
+                line,
+                @"\b(pay|salary|compensation|target pay|target salary|pay range|salary range|hourly|annual|annually|yearly)\b",
+                RegexOptions.IgnoreCase)
+                || (lineIndex > 0 && Regex.IsMatch(
+                    lines[lineIndex - 1],
+                    @"\b(pay|salary|compensation|target pay|target salary|pay range|salary range|hourly|annual|annually|yearly)\b",
+                    RegexOptions.IgnoreCase));
             Match rangeMatch = SalaryRangeRegex().Match(line);
             if (rangeMatch.Success
-                && (line.Contains('$')
-                    || rangeMatch.Groups["unit"].Success
-                    || Regex.IsMatch(line, @"\b(salary|pay|compensation)\b", RegexOptions.IgnoreCase))
+                && ((salaryContext
+                        && (line.Contains('$') || rangeMatch.Groups["unit"].Success))
+                    || (line.Contains('$') && rangeMatch.Groups["unit"].Success))
                 && TryParsePayAmount(
                     rangeMatch.Groups["minimum"].Value + rangeMatch.Groups["minimumScale"].Value,
                     out decimal minimum))
             {
                 payAmount = minimum;
                 payType = GetPayType(rangeMatch.Groups["unit"].Value);
+                string maximumScale = rangeMatch.Groups["maximumScale"].Value;
+                if (string.IsNullOrEmpty(maximumScale))
+                {
+                    maximumScale = rangeMatch.Groups["minimumScale"].Value;
+                }
+
                 decimal maximum = TryParsePayAmount(
-                        rangeMatch.Groups["maximum"].Value + rangeMatch.Groups["maximumScale"].Value,
+                        rangeMatch.Groups["maximum"].Value + maximumScale,
                         out decimal parsedMaximum)
                     ? parsedMaximum
                     : minimum;
@@ -586,6 +602,7 @@ internal static partial class JobPostingImporter
 
             Match payMatch = ExplicitPayRegex().Match(line);
             if (payMatch.Success
+                && (salaryContext || line.Contains('$'))
                 && TryParsePayAmount(payMatch.Groups["amount"].Value, out decimal amount))
             {
                 payAmount = amount;
@@ -723,26 +740,6 @@ internal static partial class JobPostingImporter
             parsedText.SalaryText);
     }
 
-    public static bool LooksLikeHandshakeJobPosting(
-        string heading,
-        string visibleText,
-        JobPostingDetails details)
-    {
-        if (!string.IsNullOrWhiteSpace(details.Role)
-            || !string.IsNullOrWhiteSpace(details.Company)
-            || !string.IsNullOrWhiteSpace(details.Location)
-            || details.PayAmount.HasValue)
-        {
-            return true;
-        }
-
-        return Regex.IsMatch(
-            visibleText,
-            @"\b(about the job|job description|responsibilities|qualifications|employment type|compensation|benefits)\b",
-            RegexOptions.IgnoreCase)
-            && !IsGenericHandshakeTitle(heading);
-    }
-
     public static JobPostingDetails ParseLinkedInVisiblePage(
         string title,
         string heading,
@@ -760,6 +757,7 @@ internal static partial class JobPostingImporter
         string role = string.Empty;
         string company = string.Empty;
         string location = string.Empty;
+        string[] titleParts = cleanTitle.Split('|', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         int atIndex = cleanTitle.LastIndexOf(" at ", StringComparison.OrdinalIgnoreCase);
         if (atIndex > 0)
         {
@@ -781,9 +779,22 @@ internal static partial class JobPostingImporter
                 company = employerAndLocation;
             }
         }
+        else if (titleParts.Length > 1)
+        {
+            role = titleParts[0];
+            company = titleParts[1];
+        }
+        else if (!string.IsNullOrWhiteSpace(cleanTitle)
+            && !cleanTitle.Equals("LinkedIn", StringComparison.OrdinalIgnoreCase)
+            && !cleanTitle.Equals("Jobs", StringComparison.OrdinalIgnoreCase))
+        {
+            role = cleanTitle;
+        }
 
         if (!string.IsNullOrWhiteSpace(cleanHeading)
-            && !cleanHeading.Equals("LinkedIn", StringComparison.OrdinalIgnoreCase))
+            && !cleanHeading.Equals("LinkedIn", StringComparison.OrdinalIgnoreCase)
+            && !cleanHeading.Equals("Jobs", StringComparison.OrdinalIgnoreCase)
+            && !cleanHeading.StartsWith("Apply for ", StringComparison.OrdinalIgnoreCase))
         {
             role = cleanHeading;
         }
@@ -800,19 +811,77 @@ internal static partial class JobPostingImporter
             parsedText.SalaryText);
     }
 
-    public static bool LooksLikeLinkedInJobPosting(
+    public static JobPostingDetails FillPostingHeaderDetails(
+        JobPostingDetails details,
         string heading,
-        string visibleText,
-        JobPostingDetails details)
+        string headerContext)
     {
-        bool hasJobContent = Regex.IsMatch(
-            visibleText,
-            @"\b(job description|responsibilities|qualifications|employment type|salary|pay range|apply)\b",
-            RegexOptions.IgnoreCase);
-        bool hasSpecificRole = !string.IsNullOrWhiteSpace(details.Role)
-            && !details.Role.Equals("Jobs", StringComparison.OrdinalIgnoreCase)
-            && !details.Role.Equals("LinkedIn", StringComparison.OrdinalIgnoreCase);
-        return hasSpecificRole && hasJobContent;
+        string[] lines = headerContext
+            .Split(["\r\n", "\n", "\r"], StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => Regex.Replace(line, @"\s+", " ").Trim())
+            .Where(line => line.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        string[] metadataPrefixes =
+        [
+            "apply", "save", "full-time", "part-time", "contract", "temporary",
+            "internship", "remote", "hybrid", "on-site", "posted", "actively recruiting",
+            "easy apply", "company:", "employer:", "organization:", "location:"
+        ];
+        bool IsMetadata(string line) =>
+            metadataPrefixes.Any(prefix => line.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+
+        string company = details.Company;
+        if (string.IsNullOrWhiteSpace(company))
+        {
+            int headingIndex = Array.FindIndex(lines, line =>
+                line.Equals(heading.Trim(), StringComparison.OrdinalIgnoreCase));
+            IEnumerable<string> followingLines = headingIndex >= 0
+                ? lines.Skip(headingIndex + 1)
+                : lines;
+            company = followingLines.FirstOrDefault(line =>
+                line.Length <= 120
+                && !IsMetadata(line)
+                && !line.Contains(", ", StringComparison.Ordinal)
+                && !line.Equals("Handshake", StringComparison.OrdinalIgnoreCase)
+                && !line.Equals("LinkedIn", StringComparison.OrdinalIgnoreCase))
+                ?? string.Empty;
+        }
+
+        string location = details.Location;
+        if (string.IsNullOrWhiteSpace(location))
+        {
+            location = lines.FirstOrDefault(line =>
+                line.StartsWith("location:", StringComparison.OrdinalIgnoreCase)
+                || Regex.IsMatch(
+                    line,
+                    @"\b(remote|hybrid|on[- ]site|united states)\b|,\s*[A-Z]{2}\b",
+                    RegexOptions.IgnoreCase))
+                ?? string.Empty;
+            if (location.StartsWith("location:", StringComparison.OrdinalIgnoreCase))
+            {
+                location = location["location:".Length..].Trim();
+            }
+        }
+
+        string role = details.Role;
+        if (string.IsNullOrWhiteSpace(role)
+            && !string.IsNullOrWhiteSpace(heading)
+            && !heading.StartsWith("Apply for ", StringComparison.OrdinalIgnoreCase)
+            && !heading.Equals("Jobs", StringComparison.OrdinalIgnoreCase)
+            && !heading.Equals("Handshake", StringComparison.OrdinalIgnoreCase)
+            && !heading.Equals("LinkedIn", StringComparison.OrdinalIgnoreCase))
+        {
+            role = heading.Trim();
+        }
+
+        return details with
+        {
+            Role = role,
+            Company = company,
+            Location = location
+        };
     }
 
     private static bool IsGenericHandshakeTitle(string value) =>
@@ -973,7 +1042,7 @@ internal static partial class JobPostingImporter
     private static partial Regex JobDescriptionRegex();
 
     [GeneratedRegex(
-        @"(?<amount>\$?\s*\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?<unit>per\s+hour|/hour|/hr|hourly|per\s+year|/year|annually|annual|yearly)\b",
+        @"(?<amount>\$?\s*\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?<unit>per\s+hour|/hour|/hr|hr|hourly|per\s+year|/year|/yr|yr|annually|annual|yearly)\b",
         RegexOptions.IgnoreCase)]
     private static partial Regex ExplicitPayRegex();
 
@@ -981,7 +1050,7 @@ internal static partial class JobPostingImporter
     private static partial Regex SalaryAmountRegex();
 
     [GeneratedRegex(
-        @"(?<minimum>\$?\s*\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*(?<minimumScale>[kKmM])?\s*(?:-|–|—|to)\s*(?<maximum>\$?\s*\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*(?<maximumScale>[kKmM])?\s*(?<unit>per\s+hour|/hour|/hr|hourly|per\s+year|/year|annually|annual|yearly)?",
+        @"(?<minimum>\$?\s*\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*(?<minimumScale>[kKmM])?\s*(?:-|–|—|to)\s*(?<maximum>\$?\s*\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*(?<maximumScale>[kKmM])?\s*(?<unit>per\s+hour|/hour|/hr|hr|hourly|per\s+year|/year|/yr|yr|annually|annual|yearly)?",
         RegexOptions.IgnoreCase)]
     private static partial Regex SalaryRangeRegex();
 

@@ -46,8 +46,19 @@ public partial class JobEditorWindow : Window
             PayAmountInput.Text = payAmount.ToString(CultureInfo.InvariantCulture);
         }
 
-        FetchStatusText.Text =
-            "Imported visible job details. Review and correct fields before saving.";
+        var capturedFields = new System.Collections.Generic.List<string>();
+        if (!string.IsNullOrWhiteSpace(details.Role)) capturedFields.Add("role");
+        if (!string.IsNullOrWhiteSpace(details.Company)) capturedFields.Add("company");
+        if (!string.IsNullOrWhiteSpace(details.Location)) capturedFields.Add("location");
+        if (!string.IsNullOrWhiteSpace(details.Description)) capturedFields.Add("description");
+        if (!string.IsNullOrWhiteSpace(details.SalaryText) || details.PayAmount is not null)
+        {
+            capturedFields.Add("pay");
+        }
+
+        FetchStatusText.Text = capturedFields.Count > 0
+            ? $"Captured: {string.Join(", ", capturedFields)}. Verify the details and fill any missing fields before saving."
+            : "No job details were captured from the visible page. The job link is saved; enter the remaining fields manually.";
     }
 
     private void PayTypeInput_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
