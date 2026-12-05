@@ -60,7 +60,7 @@
                             HorizontalContentAlignment="Left" Margin="0,0,0,5" BorderThickness="0" Background="Transparent"/>
                     <Button x:Name="DataNavButton" Content="△   Job Analytics" Tag="Data" Click="Navigation_Click"
                             HorizontalContentAlignment="Left" Margin="0,0,0,5" BorderThickness="0" Background="Transparent"/>
-                    <Button x:Name="HandshakeNavButton" Content="◉   Handshake" Tag="Handshake" Click="Navigation_Click"
+                    <Button x:Name="HandshakeNavButton" Content="◉   LinkedIn &amp; Handshake" Tag="Handshake" Click="Navigation_Click"
                             HorizontalContentAlignment="Left" Margin="0,0,0,5" BorderThickness="0" Background="Transparent"/>
                 </StackPanel>
                 <Border DockPanel.Dock="Bottom" Background="#F6F8FA" BorderBrush="#E2E7EC" BorderThickness="1" CornerRadius="5" Padding="10">
@@ -226,6 +226,18 @@
                                            Foreground="#2878D0"/>
                             </Border>
                             <Border BorderBrush="#E2E7EC" BorderThickness="0,1,0,0" Margin="0,0,0,14"/>
+                            <TextBlock Text="Job posting link" FontSize="11" FontWeight="SemiBold"
+                                       Foreground="{StaticResource MutedBrush}" Margin="0,0,0,4"/>
+                            <Button Content="Open original posting" IsEnabled="{Binding HasJobUrl}"
+                                    HorizontalAlignment="Left" Padding="0,3" Margin="0,0,0,8"
+                                    Background="Transparent" BorderThickness="0" Foreground="#2878D0"
+                                    Click="OpenJobUrl_Click"/>
+                            <TextBlock Text="Application link" FontSize="11" FontWeight="SemiBold"
+                                       Foreground="{StaticResource MutedBrush}" Margin="0,0,0,4"/>
+                            <Button Content="Open application page" IsEnabled="{Binding HasApplicationUrl}"
+                                    HorizontalAlignment="Left" Padding="0,3" Margin="0,0,0,12"
+                                    Background="Transparent" BorderThickness="0" Foreground="#2878D0"
+                                    Click="OpenApplicationUrl_Click"/>
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>

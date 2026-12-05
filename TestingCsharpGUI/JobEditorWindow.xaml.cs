@@ -21,9 +21,10 @@ public partial class JobEditorWindow : Window
         DateAppliedInput.SelectedDate = DateTime.Today;
     }
 
-    internal void LoadHandshakeImport(string url, JobPostingDetails details)
+    internal void LoadVisiblePageImport(string url, JobPostingDetails details)
     {
         JobUrlInput.Text = url;
+        ApplicationUrlInput.Text = details.ApplicationUrl;
         JobDescriptionInput.Text = details.Description;
         CompanyInput.Text = details.Company;
         RoleInput.Text = details.Role;
@@ -34,21 +35,26 @@ public partial class JobEditorWindow : Window
             WorkModeInput.SelectedItem = details.WorkMode;
         }
 
-        if (details.PayAmount is decimal payAmount)
+        if (!string.IsNullOrWhiteSpace(details.SalaryText))
+        {
+            PayTypeInput.SelectedItem = details.PayType;
+            PayAmountInput.Text = details.SalaryText;
+        }
+        else if (details.PayAmount is decimal payAmount)
         {
             PayTypeInput.SelectedItem = details.PayType;
             PayAmountInput.Text = payAmount.ToString(CultureInfo.InvariantCulture);
         }
 
         FetchStatusText.Text =
-            "Imported visible Handshake details. Review and correct fields before saving.";
+            "Imported visible job details. Review and correct fields before saving.";
     }
 
     private void PayTypeInput_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
         PayAmountLabel.Text = PayTypeInput.SelectedItem as string == "Hourly"
-            ? "Hourly rate (USD)"
-            : "Yearly salary (USD)";
+            ? "Hourly rate or range (USD)"
+            : "Salary or range (USD)";
     }
 
     private async void FetchDetails_Click(object sender, RoutedEventArgs e)
@@ -76,6 +82,12 @@ public partial class JobEditorWindow : Window
                 foundDetails = true;
             }
 
+            if (!string.IsNullOrWhiteSpace(details.ApplicationUrl))
+            {
+                ApplicationUrlInput.Text = details.ApplicationUrl;
+                foundDetails = true;
+            }
+
             if (!string.IsNullOrWhiteSpace(details.Company))
             {
                 CompanyInput.Text = details.Company;
@@ -100,7 +112,13 @@ public partial class JobEditorWindow : Window
                 foundDetails = true;
             }
 
-            if (details.PayAmount is decimal payAmount)
+            if (!string.IsNullOrWhiteSpace(details.SalaryText))
+            {
+                PayTypeInput.SelectedItem = details.PayType;
+                PayAmountInput.Text = details.SalaryText;
+                foundDetails = true;
+            }
+            else if (details.PayAmount is decimal payAmount)
             {
                 PayTypeInput.SelectedItem = details.PayType;
                 PayAmountInput.Text = payAmount.ToString(CultureInfo.InvariantCulture);
@@ -137,12 +155,14 @@ public partial class JobEditorWindow : Window
         decimal? payAmount = null;
         if (!string.IsNullOrWhiteSpace(PayAmountInput.Text))
         {
-            string payText = PayAmountInput.Text.Trim().Replace(",", string.Empty).Replace("$", string.Empty);
-            if (!decimal.TryParse(payText, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal parsedPay)
+            if (!JobPostingImporter.TryParseMinimumPayAmount(PayAmountInput.Text, out decimal parsedPay)
                 || parsedPay < 0)
             {
-                MessageBox.Show("Enter a valid non-negative pay amount, such as 65000 or 24.50.",
-                    "Invalid pay amount", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(
+                    "Enter a valid non-negative salary amount or range, such as 65000 or $75K-$85K.",
+                    "Invalid salary",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
                 return;
             }
 
@@ -154,10 +174,12 @@ public partial class JobEditorWindow : Window
             Company = company,
             Role = role,
             JobUrl = JobUrlInput.Text.Trim(),
+            ApplicationUrl = ApplicationUrlInput.Text.Trim(),
             JobDescription = JobDescriptionInput.Text.Trim(),
             Location = LocationInput.Text.Trim(),
             WorkMode = WorkModeInput.SelectedItem as string ?? string.Empty,
             PayAmount = payAmount,
+            SalaryText = PayAmountInput.Text.Trim(),
             PayType = PayTypeInput.SelectedItem as string ?? "Yearly",
             DateApplied = DateAppliedInput.SelectedDate,
             Status = StatusInput.SelectedItem as string ?? "Applied",

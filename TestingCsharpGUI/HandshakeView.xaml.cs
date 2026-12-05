@@ -93,11 +93,11 @@ public partial class HandshakeView : UserControl
         }
 
         AddressInput.Text = uri.AbsoluteUri;
-        ImportButton.IsEnabled = IsHandshakePage(uri);
+        ImportButton.IsEnabled = IsSupportedPostingPage(uri);
         StatusText.Text = ImportButton.IsEnabled
-            ? "Browse Handshake normally in this window. Open a job posting, then choose Parse this job; no URL paste is needed."
+            ? "Browse LinkedIn or Handshake here. Open a job posting, then choose Parse this job."
             : e.IsSuccess
-                ? "This page is outside Handshake. Return to Handshake to browse and import a job."
+                ? "This page is outside LinkedIn and Handshake. Navigate to a posting on either site to import."
                 : "Page navigation failed. Check your connection or try again.";
     }
 
@@ -172,9 +172,9 @@ public partial class HandshakeView : UserControl
     {
         if (!_initialized
             || !Uri.TryCreate(Browser.Source?.AbsoluteUri, UriKind.Absolute, out Uri? pageUri)
-            || !IsHandshakePage(pageUri))
+            || !IsSupportedPostingPage(pageUri))
         {
-            StatusText.Text = "Navigate to a Handshake job posting in this browser before importing.";
+            StatusText.Text = "Navigate to a LinkedIn or Handshake job posting before importing.";
             ImportButton.IsEnabled = false;
             return;
         }
@@ -210,6 +210,21 @@ public partial class HandshakeView : UserControl
                         title: document.title || "",
                         heading: document.querySelector("h1")?.innerText || "",
                         url: location.href,
+                        applicationUrl: Array.from(document.querySelectorAll("a[href]"))
+                            .filter(anchor => anchor instanceof HTMLElement &&
+                                anchor.getClientRects().length > 0 &&
+                                /apply/i.test((anchor.innerText || "") + " " + anchor.href))
+                            .map(anchor => anchor.href)
+                            .find(href => {
+                                try {
+                                    const host = new URL(href).hostname.toLowerCase();
+                                    return /^https?:/i.test(href) &&
+                                        !host.endsWith("linkedin.com") &&
+                                        !host.endsWith("handshake.com");
+                                } catch {
+                                    return false;
+                                }
+                            }) || "",
                         text: mainText.slice(0, {{MaximumVisibleTextLength}})
                     };
                 })()
@@ -223,26 +238,34 @@ public partial class HandshakeView : UserControl
             }
 
             Uri currentPageUri = Uri.TryCreate(page.Url, UriKind.Absolute, out Uri? capturedUri)
-                && IsHandshakePage(capturedUri)
+                && IsSupportedPostingPage(capturedUri)
                     ? capturedUri
                     : pageUri;
-            JobPostingDetails details = JobPostingImporter.ParseHandshakeVisiblePage(
-                page.Title ?? string.Empty,
-                page.Heading ?? string.Empty,
-                page.Text,
-                currentPageUri);
-            if (!JobPostingImporter.LooksLikeHandshakeJobPosting(
+            bool isLinkedIn = IsLinkedInPage(currentPageUri);
+            JobPostingDetails details = isLinkedIn
+                ? JobPostingImporter.ParseLinkedInVisiblePage(
+                    page.Title ?? string.Empty,
                     page.Heading ?? string.Empty,
                     page.Text,
-                    details))
+                    currentPageUri)
+                : JobPostingImporter.ParseHandshakeVisiblePage(
+                    page.Title ?? string.Empty,
+                    page.Heading ?? string.Empty,
+                    page.Text,
+                    currentPageUri);
+            details = details with { ApplicationUrl = page.ApplicationUrl ?? string.Empty };
+            bool looksLikeJob = isLinkedIn
+                ? JobPostingImporter.LooksLikeLinkedInJobPosting(page.Heading ?? string.Empty, page.Text, details)
+                : JobPostingImporter.LooksLikeHandshakeJobPosting(page.Heading ?? string.Empty, page.Text, details);
+            if (!looksLikeJob)
             {
                 StatusText.Text =
-                    "This page doesn't look like a job posting. Open a specific job in Handshake and try again.";
+                    "This page doesn't look like a job posting. Open a specific LinkedIn or Handshake job and try again.";
                 return;
             }
 
             var editor = new JobEditorWindow { Owner = Window.GetWindow(this) };
-            editor.LoadHandshakeImport(currentPageUri.AbsoluteUri, details);
+            editor.LoadVisiblePageImport(currentPageUri.AbsoluteUri, details);
             if (editor.ShowDialog() == true && editor.Application is JobApplication job)
             {
                 ApplicationSaveRequested?.Invoke(job);
@@ -262,7 +285,7 @@ public partial class HandshakeView : UserControl
         {
             ImportButton.IsEnabled = _initialized
                 && Uri.TryCreate(Browser.Source?.AbsoluteUri, UriKind.Absolute, out Uri? currentUri)
-                && IsHandshakePage(currentUri);
+                && IsSupportedPostingPage(currentUri);
         }
     }
 
@@ -275,8 +298,8 @@ public partial class HandshakeView : UserControl
         }
 
         if (MessageBox.Show(
-                "Clear this app's Handshake sign-in and site data? You will need to sign in again.",
-                "Clear Handshake session",
+                "Clear this app's LinkedIn and Handshake sign-in and site data? You will need to sign in again.",
+                "Clear browser session",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Question) != MessageBoxResult.Yes)
         {
@@ -288,21 +311,31 @@ public partial class HandshakeView : UserControl
             await Browser.CoreWebView2.Profile.ClearBrowsingDataAsync(
                 CoreWebView2BrowsingDataKinds.AllSite);
             Browser.CoreWebView2.Navigate(HandshakeLoginUrl);
-            StatusText.Text = "Handshake site data cleared.";
+            StatusText.Text = "LinkedIn and Handshake site data cleared.";
         }
         catch (Exception exception) when (
             exception is COMException or InvalidOperationException)
         {
-            StatusText.Text = $"Could not clear Handshake site data: {exception.Message}";
+            StatusText.Text = $"Could not clear browser site data: {exception.Message}";
         }
     }
 
-    private static bool IsHandshakePage(Uri uri) =>
+    private static bool IsSupportedPostingPage(Uri uri) =>
         uri.Scheme == Uri.UriSchemeHttps
-        && (uri.IdnHost.Equals("joinhandshake.com", StringComparison.OrdinalIgnoreCase)
+        && (IsLinkedInPage(uri)
+            || uri.IdnHost.Equals("joinhandshake.com", StringComparison.OrdinalIgnoreCase)
             || uri.IdnHost.EndsWith(".joinhandshake.com", StringComparison.OrdinalIgnoreCase)
             || uri.IdnHost.Equals("handshake.com", StringComparison.OrdinalIgnoreCase)
             || uri.IdnHost.EndsWith(".handshake.com", StringComparison.OrdinalIgnoreCase));
 
-    private sealed record HandshakePageSnapshot(string? Title, string? Heading, string? Url, string? Text);
+    private static bool IsLinkedInPage(Uri uri) =>
+        uri.IdnHost.Equals("linkedin.com", StringComparison.OrdinalIgnoreCase)
+        || uri.IdnHost.EndsWith(".linkedin.com", StringComparison.OrdinalIgnoreCase);
+
+    private sealed record HandshakePageSnapshot(
+        string? Title,
+        string? Heading,
+        string? Url,
+        string? ApplicationUrl,
+        string? Text);
 }

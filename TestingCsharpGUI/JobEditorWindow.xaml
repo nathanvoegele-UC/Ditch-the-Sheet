@@ -29,6 +29,8 @@
             <StackPanel>
                 <TextBlock Text="Job posting URL" FontWeight="SemiBold" Margin="0,0,0,5"/>
                 <TextBox x:Name="JobUrlInput" Margin="0,0,0,7"/>
+                <TextBlock Text="Application URL (if different)" FontWeight="SemiBold" Margin="0,0,0,5"/>
+                <TextBox x:Name="ApplicationUrlInput" Margin="0,0,0,7"/>
                 <Button x:Name="FetchDetailsButton" Content="Fetch details from posting"
                         HorizontalAlignment="Left" Padding="12,7" Margin="0,0,0,5"
                         Click="FetchDetails_Click"/>
@@ -49,8 +51,9 @@
                 <TextBlock Text="Pay type" FontWeight="SemiBold" Margin="0,0,0,5"/>
                 <ComboBox x:Name="PayTypeInput" Margin="0,0,0,13"
                           SelectionChanged="PayTypeInput_SelectionChanged"/>
-                <TextBlock x:Name="PayAmountLabel" Text="Yearly salary (USD)" FontWeight="SemiBold" Margin="0,0,0,5"/>
-                <TextBox x:Name="PayAmountInput" Margin="0,0,0,13"/>
+                <TextBlock x:Name="PayAmountLabel" Text="Salary or range (USD)" FontWeight="SemiBold" Margin="0,0,0,5"/>
+                <TextBox x:Name="PayAmountInput" Margin="0,0,0,13"
+                         ToolTip="Enter one amount or a range, such as $75K-$85K"/>
                 <TextBlock Text="Date applied" FontWeight="SemiBold" Margin="0,0,0,5"/>
                 <DatePicker x:Name="DateAppliedInput" Margin="0,0,0,13"/>
                 <TextBlock Text="Status" FontWeight="SemiBold" Margin="0,0,0,5"/>

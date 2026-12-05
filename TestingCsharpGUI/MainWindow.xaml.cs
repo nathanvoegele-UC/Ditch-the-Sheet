@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using Microsoft.Win32;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -88,14 +89,16 @@ public partial class MainWindow : Window
             using var command = connection.CreateCommand();
             command.CommandText = """
                 INSERT INTO Submissions
-                    (Company, Role, JobUrl, JobDescription, SelectedDate, Location, WorkMode, Salary, PayAmount, PayType, Status, InterviewDate)
+                    (Company, Role, JobUrl, ApplicationUrl, JobDescription, SalaryText, SelectedDate, Location, WorkMode, Salary, PayAmount, PayType, Status, InterviewDate)
                 VALUES
-                    ($company, $role, $jobUrl, $jobDescription, $selectedDate, $location, $workMode, NULL, $payAmount, $payType, $status, $interviewDate);
+                    ($company, $role, $jobUrl, $applicationUrl, $jobDescription, $salaryText, $selectedDate, $location, $workMode, NULL, $payAmount, $payType, $status, $interviewDate);
                 """;
             command.Parameters.AddWithValue("$company", job.Company);
             command.Parameters.AddWithValue("$role", job.Role);
             command.Parameters.AddWithValue("$jobUrl", job.JobUrl);
+            command.Parameters.AddWithValue("$applicationUrl", job.ApplicationUrl);
             command.Parameters.AddWithValue("$jobDescription", job.JobDescription);
+            command.Parameters.AddWithValue("$salaryText", job.SalaryText);
             command.Parameters.AddWithValue("$selectedDate", ToDatabaseDate(job.DateApplied));
             command.Parameters.AddWithValue("$location", job.Location);
             command.Parameters.AddWithValue("$workMode", job.WorkMode);
@@ -117,6 +120,48 @@ public partial class MainWindow : Window
         }
 
         LoadJobs();
+    }
+
+    private void OpenJobUrl_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: JobApplication job })
+        {
+            OpenExternalUrl(job.JobUrl);
+        }
+    }
+
+    private void OpenApplicationUrl_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: JobApplication job })
+        {
+            OpenExternalUrl(job.ApplicationUrl);
+        }
+    }
+
+    private void OpenExternalUrl(string value)
+    {
+        if (!Uri.TryCreate(value, UriKind.Absolute, out Uri? uri)
+            || uri.Scheme is not ("https" or "http")
+            || !string.IsNullOrEmpty(uri.UserInfo))
+        {
+            MessageBox.Show("This saved link is not a valid HTTP or HTTPS address.", "Invalid link",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch (Exception exception) when (
+            exception is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            MessageBox.Show(
+                $"The link could not be opened. {exception.Message}",
+                "Could not open link",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+        }
     }
 
     private void Navigation_Click(object sender, RoutedEventArgs e)
@@ -597,7 +642,7 @@ public partial class MainWindow : Window
         try
         {
             var csv = new StringBuilder();
-            csv.AppendLine("Company,Role,Location,Work Mode,Pay Amount,Pay Type,Date Applied,Status,Interview Date/Time");
+            csv.AppendLine("Company,Role,Location,Work Mode,Salary,Pay Type,Job Posting URL,Application URL,Date Applied,Status,Interview Date/Time");
             foreach (JobApplication job in jobs)
             {
                 csv.AppendLine(string.Join(",", new[]
@@ -606,8 +651,12 @@ public partial class MainWindow : Window
                     CsvEscape(job.Role),
                     CsvEscape(job.Location),
                     CsvEscape(job.WorkMode),
-                    CsvEscape(job.PayAmount?.ToString(CultureInfo.InvariantCulture) ?? string.Empty),
+                    CsvEscape(string.IsNullOrWhiteSpace(job.SalaryText)
+                        ? job.PayAmount?.ToString(CultureInfo.InvariantCulture) ?? string.Empty
+                        : job.SalaryText),
                     CsvEscape(job.PayType),
+                    CsvEscape(job.JobUrl),
+                    CsvEscape(job.ApplicationUrl),
                     CsvEscape(job.DateApplied?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? string.Empty),
                     CsvEscape(job.Status),
                     CsvEscape(job.InterviewDate.HasValue
@@ -643,7 +692,7 @@ public partial class MainWindow : Window
             command.CommandText = """
                 SELECT s.Id, s.Company, s.Role, s.JobUrl, s.JobDescription, s.Location, s.WorkMode, s.Salary, s.SelectedDate,
                        s.Status, s.InterviewDate, s.InterviewTime, s.PayAmount, s.PayType,
-                       s.NetworkContactId, COALESCE(n.Name, '')
+                       s.NetworkContactId, COALESCE(n.Name, ''), s.SalaryText, s.ApplicationUrl
                 FROM Submissions s
                 LEFT JOIN NetworkContacts n ON n.Id = s.NetworkContactId
                 ORDER BY s.Id DESC;
@@ -670,7 +719,9 @@ public partial class MainWindow : Window
                     InterviewDate = ReadDatabaseDate(reader, 10),
                     InterviewTime = ReadDatabaseTime(reader, 11),
                     NetworkContactId = reader.IsDBNull(14) ? null : reader.GetInt64(14),
-                    NetworkContactName = reader.GetString(15)
+                    NetworkContactName = reader.GetString(15),
+                    SalaryText = reader.GetString(16),
+                    ApplicationUrl = reader.GetString(17)
                 });
             }
 
@@ -890,6 +941,8 @@ public partial class MainWindow : Window
                     Role TEXT NOT NULL,
                     JobUrl TEXT NOT NULL DEFAULT '',
                     JobDescription TEXT NOT NULL DEFAULT '',
+                    ApplicationUrl TEXT NOT NULL DEFAULT '',
+                    SalaryText TEXT NOT NULL DEFAULT '',
                     SelectedDate TEXT,
                     Location TEXT NOT NULL,
                     WorkMode TEXT NOT NULL DEFAULT '',
@@ -951,7 +1004,9 @@ public partial class MainWindow : Window
         {
             ["WorkMode"] = "ALTER TABLE Submissions ADD COLUMN WorkMode TEXT NOT NULL DEFAULT '';",
             ["JobUrl"] = "ALTER TABLE Submissions ADD COLUMN JobUrl TEXT NOT NULL DEFAULT '';",
+            ["ApplicationUrl"] = "ALTER TABLE Submissions ADD COLUMN ApplicationUrl TEXT NOT NULL DEFAULT '';",
             ["JobDescription"] = "ALTER TABLE Submissions ADD COLUMN JobDescription TEXT NOT NULL DEFAULT '';",
+            ["SalaryText"] = "ALTER TABLE Submissions ADD COLUMN SalaryText TEXT NOT NULL DEFAULT '';",
             ["Salary"] = "ALTER TABLE Submissions ADD COLUMN Salary INTEGER;",
             ["PayAmount"] = "ALTER TABLE Submissions ADD COLUMN PayAmount REAL;",
             ["PayType"] = "ALTER TABLE Submissions ADD COLUMN PayType TEXT NOT NULL DEFAULT 'Yearly';",

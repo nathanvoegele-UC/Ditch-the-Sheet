@@ -23,7 +23,7 @@
                 <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
                     <Button x:Name="ImportButton" Content="Parse this job" Style="{StaticResource HandshakePrimaryButton}"
                             Click="ImportButton_Click" IsEnabled="False" Margin="8,0,0,0"/>
-                    <Button Content="Clear Handshake session" Click="ClearSessionButton_Click"
+                    <Button Content="Clear browser session" Click="ClearSessionButton_Click"
                             Margin="8,0,0,0"/>
                 </StackPanel>
                 <StackPanel>
@@ -32,12 +32,12 @@
                         <Button Content="Forward" Click="ForwardButton_Click" Padding="8,6" Margin="0,0,6,0"/>
                         <Button Content="Reload" Click="ReloadButton_Click" Padding="8,6" Margin="0,0,8,0"/>
                         <TextBox x:Name="AddressInput" VerticalContentAlignment="Center"
-                                 ToolTip="Enter an HTTPS Handshake or sign-in URL"
+                                 ToolTip="Enter an HTTPS LinkedIn or Handshake URL"
                                  KeyDown="AddressInput_KeyDown"/>
                         <Button Content="Go" Click="GoButton_Click" Padding="10,6" Margin="8,0,0,0"/>
                     </DockPanel>
                     <TextBlock x:Name="StatusText"
-                               Text="Sign in to Handshake in this embedded browser, then open a job and choose Parse this job."
+                               Text="Sign in to LinkedIn or Handshake here, open a job posting, then choose Parse this job."
                                Foreground="#788594" TextWrapping="Wrap" Margin="0,8,0,0"/>
                 </StackPanel>
             </DockPanel>

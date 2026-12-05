@@ -16,7 +16,9 @@ internal sealed record JobPostingDetails(
     string WorkMode,
     decimal? PayAmount,
     string PayType,
-    string Description);
+    string Description,
+    string SalaryText = "",
+    string ApplicationUrl = "");
 
 internal static partial class JobPostingImporter
 {
@@ -78,6 +80,21 @@ internal static partial class JobPostingImporter
                 Uri nextUri = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
                 if (!TryValidateUrl(nextUri.AbsoluteUri, out Uri? validatedUri) || validatedUri is null)
                 {
+                    if (IsLinkedInHost(validatedInitialUri.IdnHost)
+                        && nextUri.Scheme is "https" or "http"
+                        && string.IsNullOrEmpty(nextUri.UserInfo))
+                    {
+                        return new JobPostingDetails(
+                            string.Empty,
+                            string.Empty,
+                            string.Empty,
+                            string.Empty,
+                            null,
+                            "Yearly",
+                            string.Empty,
+                            ApplicationUrl: nextUri.AbsoluteUri);
+                    }
+
                     throw new HttpRequestException(
                         "The job page redirected to a site that is not supported.");
                 }
@@ -88,8 +105,21 @@ internal static partial class JobPostingImporter
 
             if (!response.IsSuccessStatusCode)
             {
+                if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                {
+                    string siteName = IsLinkedInHost(currentUri.IdnHost) ? "LinkedIn" : "Handshake";
+                    string retryMessage = response.Headers.RetryAfter?.Delta is TimeSpan delay
+                        ? $" Try again in about {Math.Max(1, (int)Math.Ceiling(delay.TotalMinutes))} minute(s)."
+                        : response.Headers.RetryAfter?.Date is DateTimeOffset retryAt
+                            ? $" Try again after {retryAt.LocalDateTime:t}."
+                            : string.Empty;
+                    throw new HttpRequestException(
+                        $"{siteName} is rate limiting automated requests (HTTP 429).{retryMessage} " +
+                        $"To continue without repeated fetch requests, open {siteName} in the app's embedded browser " +
+                        "and use Parse this job on the visible posting.");
+                }
+
                 if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
-                    or HttpStatusCode.TooManyRequests
                     || (int)response.StatusCode == 999)
                 {
                     throw new HttpRequestException(
@@ -112,7 +142,7 @@ internal static partial class JobPostingImporter
                     "This posting redirected to a sign-in page. The importer can only read publicly accessible pages.");
             }
 
-            return ParseJobPosting(html);
+            return ParseJobPosting(html, currentUri);
         }
     }
 
@@ -135,7 +165,7 @@ internal static partial class JobPostingImporter
         return Encoding.UTF8.GetString(buffer.ToArray());
     }
 
-    private static JobPostingDetails ParseJobPosting(string html)
+    private static JobPostingDetails ParseJobPosting(string html, Uri sourceUrl)
     {
         JobPostingDetails? structuredDetails = null;
         foreach (Match script in JsonLdScriptRegex().Matches(html))
@@ -157,7 +187,14 @@ internal static partial class JobPostingImporter
         }
 
         JobPostingDetails metadata = ParseTitleMetadata(html);
-        string description = ExtractJobDescription(html);
+        string description = FirstNonEmpty(
+            ExtractJobDescription(html),
+            FirstNonEmpty(
+                structuredDetails?.Description ?? string.Empty,
+                GetMetadata(html, "description")
+                    ?? GetMetadata(html, "og:description")
+                    ?? GetMetadata(html, "twitter:description")
+                    ?? string.Empty));
         JobPostingDetails descriptionDetails = ParseDescriptionDetails(description);
 
         return new JobPostingDetails(
@@ -175,7 +212,15 @@ internal static partial class JobPostingImporter
                 : metadata.PayAmount is not null
                     ? metadata.PayType
                     : descriptionDetails.PayType,
-            description);
+            description,
+            FirstNonEmpty(
+                descriptionDetails.SalaryText,
+                FirstNonEmpty(
+                    structuredDetails?.SalaryText ?? string.Empty,
+                    structuredDetails?.PayAmount is decimal structuredPay
+                        ? FormatPayAmount(structuredPay, structuredDetails.PayType)
+                        : string.Empty)),
+            ExtractApplicationUrl(html, sourceUrl));
     }
 
     private static bool TryFindJobPosting(JsonElement element, out JobPostingDetails details)
@@ -238,8 +283,10 @@ internal static partial class JobPostingImporter
                 ? "Remote"
                 : string.Empty;
         (decimal? amount, string payType) = ReadSalary(posting);
+        string description = HtmlToPlainText(ReadString(posting, "description"));
+        string salaryText = ReadSalaryText(posting, payType);
 
-        return new JobPostingDetails(role, company, location, workMode, amount, payType, string.Empty);
+        return new JobPostingDetails(role, company, location, workMode, amount, payType, description, salaryText);
     }
 
     private static string ReadLocation(JsonElement posting)
@@ -299,10 +346,13 @@ internal static partial class JobPostingImporter
 
         if (value.ValueKind == JsonValueKind.Object)
         {
-            if (!value.TryGetProperty("value", out value))
+            if (!value.TryGetProperty("value", out JsonElement salaryValue)
+                && !value.TryGetProperty("minValue", out salaryValue))
             {
                 return (null, payType);
             }
+
+            value = salaryValue;
         }
 
         string amountText = value.ValueKind == JsonValueKind.Number
@@ -311,6 +361,111 @@ internal static partial class JobPostingImporter
         return decimal.TryParse(amountText, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal amount)
             ? (amount, payType)
             : (null, payType);
+    }
+
+    private static string ReadSalaryText(JsonElement posting, string payType)
+    {
+        if (!posting.TryGetProperty("baseSalary", out JsonElement salary)
+            || !salary.TryGetProperty("value", out JsonElement value)
+            || value.ValueKind != JsonValueKind.Object
+            || !value.TryGetProperty("minValue", out JsonElement minimumElement)
+            || !value.TryGetProperty("maxValue", out JsonElement maximumElement)
+            || !TryReadDecimal(minimumElement, out decimal minimum)
+            || !TryReadDecimal(maximumElement, out decimal maximum))
+        {
+            return string.Empty;
+        }
+
+        return $"{FormatPayAmount(minimum, payType)}-{FormatPayAmount(maximum, payType)}";
+    }
+
+    private static string ExtractApplicationUrl(string html, Uri sourceUrl)
+    {
+        foreach (Match anchor in AnchorRegex().Matches(html))
+        {
+            string href = string.Empty;
+            string trackingName = string.Empty;
+            foreach (Match attribute in MetaAttributeRegex().Matches(anchor.Groups["attributes"].Value))
+            {
+                string name = attribute.Groups["name"].Value;
+                string value = GetAttributeValue(attribute);
+                if (name.Equals("href", StringComparison.OrdinalIgnoreCase))
+                {
+                    href = value;
+                }
+                else if (name.Equals("data-tracking-control-name", StringComparison.OrdinalIgnoreCase))
+                {
+                    trackingName = value;
+                }
+            }
+
+            string linkText = WebUtility.HtmlDecode(
+                Regex.Replace(anchor.Groups["body"].Value, @"<[^>]+>", " ")).Trim();
+            if (string.IsNullOrWhiteSpace(href)
+                || !(linkText.Contains("apply", StringComparison.OrdinalIgnoreCase)
+                    || trackingName.Contains("apply", StringComparison.OrdinalIgnoreCase)
+                    || href.Contains("apply", StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            string decodedHref = WebUtility.HtmlDecode(href).Trim();
+            if (!Uri.TryCreate(sourceUrl, decodedHref, out Uri? applicationUri)
+                || applicationUri.Scheme is not ("https" or "http")
+                || !string.IsNullOrEmpty(applicationUri.UserInfo))
+            {
+                continue;
+            }
+
+            if (IsSupportedHost(applicationUri.IdnHost))
+            {
+                string? redirectTarget = GetExternalRedirectTarget(applicationUri);
+                if (!string.IsNullOrWhiteSpace(redirectTarget))
+                {
+                    return redirectTarget;
+                }
+
+                continue;
+            }
+
+            return applicationUri.AbsoluteUri;
+        }
+
+        return string.Empty;
+    }
+
+    private static string? GetExternalRedirectTarget(Uri sourceUrl)
+    {
+        var query = HttpUtility.ParseQueryString(sourceUrl.Query);
+        foreach (string key in new[] { "url", "redirect", "redirectUrl", "target", "applyUrl" })
+        {
+            string? value = query[key];
+            if (Uri.TryCreate(value, UriKind.Absolute, out Uri? target)
+                && target.Scheme is "https" or "http"
+                && string.IsNullOrEmpty(target.UserInfo)
+                && !IsSupportedHost(target.IdnHost))
+            {
+                return target.AbsoluteUri;
+            }
+        }
+
+        return null;
+    }
+
+    private static string GetAttributeValue(Match attribute) =>
+        WebUtility.HtmlDecode(
+            attribute.Groups["double"].Success
+                ? attribute.Groups["double"].Value
+                : attribute.Groups["single"].Success
+                    ? attribute.Groups["single"].Value
+                    : attribute.Groups["unquoted"].Value);
+
+    private static bool TryReadDecimal(JsonElement value, out decimal amount)
+    {
+        string amountText = value.ValueKind == JsonValueKind.Number
+            ? value.GetRawText()
+            : value.ValueKind == JsonValueKind.String ? value.GetString() ?? string.Empty : string.Empty;
+        return decimal.TryParse(amountText, NumberStyles.Number, CultureInfo.InvariantCulture, out amount);
     }
 
     private static JobPostingDetails ParseTitleMetadata(string html)
@@ -374,8 +529,13 @@ internal static partial class JobPostingImporter
             return string.Empty;
         }
 
+        return HtmlToPlainText(descriptionMatch.Groups["body"].Value);
+    }
+
+    private static string HtmlToPlainText(string html)
+    {
         string fragment = Regex.Replace(
-            descriptionMatch.Groups["body"].Value,
+            html,
             @"<(script|style)\b[^>]*>.*?</\1\s*>",
             string.Empty,
             RegexOptions.IgnoreCase | RegexOptions.Singleline);
@@ -396,8 +556,29 @@ internal static partial class JobPostingImporter
     {
         decimal? payAmount = null;
         string payType = "Yearly";
+        string salaryText = string.Empty;
         foreach (string line in description.Split(["\r\n", "\n", "\r"], StringSplitOptions.RemoveEmptyEntries))
         {
+            Match rangeMatch = SalaryRangeRegex().Match(line);
+            if (rangeMatch.Success
+                && (line.Contains('$')
+                    || rangeMatch.Groups["unit"].Success
+                    || Regex.IsMatch(line, @"\b(salary|pay|compensation)\b", RegexOptions.IgnoreCase))
+                && TryParsePayAmount(
+                    rangeMatch.Groups["minimum"].Value + rangeMatch.Groups["minimumScale"].Value,
+                    out decimal minimum))
+            {
+                payAmount = minimum;
+                payType = GetPayType(rangeMatch.Groups["unit"].Value);
+                decimal maximum = TryParsePayAmount(
+                        rangeMatch.Groups["maximum"].Value + rangeMatch.Groups["maximumScale"].Value,
+                        out decimal parsedMaximum)
+                    ? parsedMaximum
+                    : minimum;
+                salaryText = $"{FormatPayAmount(minimum, payType)}-{FormatPayAmount(maximum, payType)}";
+                break;
+            }
+
             if (PayRangeRegex().IsMatch(line))
             {
                 continue;
@@ -405,17 +586,11 @@ internal static partial class JobPostingImporter
 
             Match payMatch = ExplicitPayRegex().Match(line);
             if (payMatch.Success
-                && decimal.TryParse(
-                    payMatch.Groups["amount"].Value.Replace("$", string.Empty).Replace(",", string.Empty).Trim(),
-                    NumberStyles.Number,
-                    CultureInfo.InvariantCulture,
-                    out decimal amount))
+                && TryParsePayAmount(payMatch.Groups["amount"].Value, out decimal amount))
             {
                 payAmount = amount;
-                payType = payMatch.Groups["unit"].Value.Contains("hour", StringComparison.OrdinalIgnoreCase)
-                    || payMatch.Groups["unit"].Value.Equals("/hr", StringComparison.OrdinalIgnoreCase)
-                        ? "Hourly"
-                        : "Yearly";
+                payType = GetPayType(payMatch.Groups["unit"].Value);
+                salaryText = FormatPayAmount(amount, payType);
                 break;
             }
         }
@@ -433,7 +608,58 @@ internal static partial class JobPostingImporter
             workMode,
             payAmount,
             payType,
-            description);
+            description,
+            salaryText);
+    }
+
+    private static bool TryParsePayAmount(string value, out decimal amount)
+    {
+        amount = 0;
+        Match match = SalaryAmountRegex().Match(value);
+        if (!match.Success
+            || !decimal.TryParse(
+                match.Groups["amount"].Value.Replace("$", string.Empty).Replace(",", string.Empty).Trim(),
+                NumberStyles.Number,
+                CultureInfo.InvariantCulture,
+                out amount))
+        {
+            return false;
+        }
+
+        string scale = match.Groups["scale"].Value;
+        if (scale.Equals("K", StringComparison.OrdinalIgnoreCase))
+        {
+            amount *= 1000;
+        }
+        else if (scale.Equals("M", StringComparison.OrdinalIgnoreCase))
+        {
+            amount *= 1000000;
+        }
+
+        return true;
+    }
+
+    private static string GetPayType(string unit) =>
+        unit.Contains("hour", StringComparison.OrdinalIgnoreCase)
+        || unit.Equals("/hr", StringComparison.OrdinalIgnoreCase)
+            ? "Hourly"
+            : "Yearly";
+
+    private static string FormatPayAmount(decimal amount, string payType) =>
+        amount.ToString(
+            payType == "Hourly" ? "C2" : "C0",
+            CultureInfo.GetCultureInfo("en-US"));
+
+    public static bool TryParseMinimumPayAmount(string? value, out decimal amount)
+    {
+        amount = 0;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        Match match = SalaryAmountRegex().Match(value);
+        return match.Success && TryParsePayAmount(match.Value, out amount);
     }
 
     public static JobPostingDetails ParseHandshakeVisiblePage(
@@ -493,7 +719,8 @@ internal static partial class JobPostingImporter
             parsedText.WorkMode,
             parsedText.PayAmount,
             parsedText.PayType,
-            visibleText.Trim());
+            visibleText.Trim(),
+            parsedText.SalaryText);
     }
 
     public static bool LooksLikeHandshakeJobPosting(
@@ -514,6 +741,78 @@ internal static partial class JobPostingImporter
             @"\b(about the job|job description|responsibilities|qualifications|employment type|compensation|benefits)\b",
             RegexOptions.IgnoreCase)
             && !IsGenericHandshakeTitle(heading);
+    }
+
+    public static JobPostingDetails ParseLinkedInVisiblePage(
+        string title,
+        string heading,
+        string visibleText,
+        Uri sourceUrl)
+    {
+        if (sourceUrl.Scheme != Uri.UriSchemeHttps || !IsLinkedInHost(sourceUrl.IdnHost))
+        {
+            throw new ArgumentException("Only a LinkedIn page can be parsed.", nameof(sourceUrl));
+        }
+
+        string cleanTitle = Regex.Replace(title, @"\s*(?:\||-)\s*LinkedIn(?:\s+Jobs)?\s*$", string.Empty,
+            RegexOptions.IgnoreCase).Trim();
+        string cleanHeading = heading.Trim();
+        string role = string.Empty;
+        string company = string.Empty;
+        string location = string.Empty;
+        int atIndex = cleanTitle.LastIndexOf(" at ", StringComparison.OrdinalIgnoreCase);
+        if (atIndex > 0)
+        {
+            role = cleanTitle[..atIndex].Trim();
+            string employerAndLocation = cleanTitle[(atIndex + 4)..].Trim();
+            int locationSeparator = employerAndLocation.IndexOf('—');
+            if (locationSeparator < 0)
+            {
+                locationSeparator = employerAndLocation.IndexOf(" - ", StringComparison.Ordinal);
+            }
+
+            if (locationSeparator >= 0)
+            {
+                company = employerAndLocation[..locationSeparator].Trim();
+                location = employerAndLocation[(locationSeparator + 1)..].Trim(' ', '—', '-');
+            }
+            else
+            {
+                company = employerAndLocation;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(cleanHeading)
+            && !cleanHeading.Equals("LinkedIn", StringComparison.OrdinalIgnoreCase))
+        {
+            role = cleanHeading;
+        }
+
+        JobPostingDetails parsedText = ParseDescriptionDetails(visibleText);
+        return new JobPostingDetails(
+            role,
+            company,
+            FirstNonEmpty(location, parsedText.Location),
+            parsedText.WorkMode,
+            parsedText.PayAmount,
+            parsedText.PayType,
+            visibleText.Trim(),
+            parsedText.SalaryText);
+    }
+
+    public static bool LooksLikeLinkedInJobPosting(
+        string heading,
+        string visibleText,
+        JobPostingDetails details)
+    {
+        bool hasJobContent = Regex.IsMatch(
+            visibleText,
+            @"\b(job description|responsibilities|qualifications|employment type|salary|pay range|apply)\b",
+            RegexOptions.IgnoreCase);
+        bool hasSpecificRole = !string.IsNullOrWhiteSpace(details.Role)
+            && !details.Role.Equals("Jobs", StringComparison.OrdinalIgnoreCase)
+            && !details.Role.Equals("LinkedIn", StringComparison.OrdinalIgnoreCase);
+        return hasSpecificRole && hasJobContent;
     }
 
     private static bool IsGenericHandshakeTitle(string value) =>
@@ -626,9 +925,12 @@ internal static partial class JobPostingImporter
                 : string.Empty;
 
     private static bool IsSupportedHost(string hostname) =>
-        hostname.Equals("linkedin.com", StringComparison.OrdinalIgnoreCase)
-        || hostname.EndsWith(".linkedin.com", StringComparison.OrdinalIgnoreCase)
+        IsLinkedInHost(hostname)
         || IsHandshakeHost(hostname);
+
+    private static bool IsLinkedInHost(string hostname) =>
+        hostname.Equals("linkedin.com", StringComparison.OrdinalIgnoreCase)
+        || hostname.EndsWith(".linkedin.com", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsHandshakeHost(string hostname) =>
         hostname.Equals("handshake.com", StringComparison.OrdinalIgnoreCase)
@@ -653,6 +955,10 @@ internal static partial class JobPostingImporter
     [GeneratedRegex(@"<meta\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex MetaTagRegex();
 
+    [GeneratedRegex(@"<a\b(?<attributes>[^>]*)>(?<body>.*?)</a\s*>",
+        RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex AnchorRegex();
+
     [GeneratedRegex(@"(?<name>[^\s=/>]+)\s*=\s*(?:""(?<double>[^""]*)""|'(?<single>[^']*)'|(?<unquoted>[^\s>]+))",
         RegexOptions.IgnoreCase)]
     private static partial Regex MetaAttributeRegex();
@@ -670,6 +976,14 @@ internal static partial class JobPostingImporter
         @"(?<amount>\$?\s*\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?)\s*(?<unit>per\s+hour|/hour|/hr|hourly|per\s+year|/year|annually|annual|yearly)\b",
         RegexOptions.IgnoreCase)]
     private static partial Regex ExplicitPayRegex();
+
+    [GeneratedRegex(@"(?<amount>\$?\s*\d+(?:,\d{3})*(?:\.\d+)?)\s*(?<scale>[kKmM])?")]
+    private static partial Regex SalaryAmountRegex();
+
+    [GeneratedRegex(
+        @"(?<minimum>\$?\s*\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*(?<minimumScale>[kKmM])?\s*(?:-|–|—|to)\s*(?<maximum>\$?\s*\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*(?<maximumScale>[kKmM])?\s*(?<unit>per\s+hour|/hour|/hr|hourly|per\s+year|/year|annually|annual|yearly)?",
+        RegexOptions.IgnoreCase)]
+    private static partial Regex SalaryRangeRegex();
 
     [GeneratedRegex(
         @"\$?\s*\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?\s*(?:-|–|—|to)\s*\$?\s*\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?",
